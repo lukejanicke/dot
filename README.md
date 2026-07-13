@@ -12,9 +12,31 @@ Both commands overwrite the destination. dot does not perform Git operations or 
 ## Requirements
 
 - macOS
-- Go 1.26 or later
 
-## Build and install
+Building from source requires Go 1.26 or later. Installing a compiled release does not require Go.
+
+## Install a release
+
+Download the archive for your Mac from the [latest GitHub release](https://github.com/lukejanicke/dot/releases/latest). For the first release:
+
+```console
+version=v0.1.0
+architecture=$(uname -m)
+if [ "$architecture" = x86_64 ]; then architecture=amd64; fi
+archive="dot_${version#v}_darwin_${architecture}.tar.gz"
+curl -fLO "https://github.com/lukejanicke/dot/releases/download/$version/$archive"
+curl -fLO "https://github.com/lukejanicke/dot/releases/download/$version/SHA256SUMS"
+grep " $archive\$" SHA256SUMS | shasum -a 256 -c -
+mkdir -p ~/.local/bin
+tar -xzf "$archive" -C ~/.local/bin
+rm "$archive" SHA256SUMS
+export PATH="$HOME/.local/bin:$PATH"
+dot --version
+```
+
+The archive contains a single executable named `dot`. The temporary `PATH` update makes it available during initial setup; configure `~/.local/bin` permanently when installing your shell configuration.
+
+## Build and install from source
 
 From the project directory:
 
