@@ -1,0 +1,15 @@
+#compdef dot
+
+_dot() {
+  local state
+  _arguments '1:command:(library status save install completion version help)' '*::arg:->args'
+  case $words[2] in
+    save|install)
+      local -a files
+      files=("${(@f)$(dot _files 2>/dev/null)}")
+      _describe 'managed file' files
+      ;;
+    completion) _values shell zsh ;;
+  esac
+}
+compdef _dot dot

@@ -1,0 +1,290 @@
+package dot
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+type App struct {
+	Home    string
+	Stdout  io.Writer
+	Stderr  io.Writer
+	Version string
+}
+
+func (a App) Run(args []string) error {
+	if a.Home == "" {
+		return errors.New("HOME is not set")
+	}
+	if len(args) == 0 {
+		a.usage()
+		return nil
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		a.usage()
+		return nil
+	case "version", "--version":
+		fmt.Fprintln(a.Stdout, a.Version)
+		return nil
+	case "library":
+		if len(args) != 2 {
+			return errors.New("usage: dot library PATH")
+		}
+		return a.setLibrary(args[1])
+	case "status":
+		if len(args) != 1 {
+			return errors.New("usage: dot status")
+		}
+		_, _, err := a.check(true)
+		return err
+	case "save", "install":
+		if len(args) != 2 {
+			return fmt.Errorf("usage: dot %s FILE", args[0])
+		}
+		return a.transfer(args[0], args[1])
+	case "completion":
+		if len(args) != 2 || args[1] != "zsh" {
+			return errors.New("usage: dot completion zsh")
+		}
+		fmt.Fprint(a.Stdout, zshCompletion)
+		return nil
+	case "_files":
+		return a.completionFiles()
+	default:
+		return fmt.Errorf("unknown command %q", args[0])
+	}
+}
+
+func (a App) completionFiles() error {
+	_, manifest, err := a.check(false)
+	if err != nil {
+		return err
+	}
+	counts := make(map[string]int)
+	for _, entry := range manifest.Files {
+		counts[filepath.Base(entry.Library)]++
+	}
+	for _, entry := range manifest.Files {
+		selector := filepath.Base(entry.Library)
+		if counts[selector] > 1 {
+			selector = filepath.ToSlash(entry.Library)
+		}
+		fmt.Fprintf(a.Stdout, "%s:%s\n", selector, entry.System)
+	}
+	return nil
+}
+
+func (a App) usage() {
+	fmt.Fprintln(a.Stdout, `dot manages individual dotfiles.
+
+Usage:
+  dot library PATH
+  dot status
+  dot save FILE
+  dot install FILE
+  dot completion zsh
+  dot version`)
+}
+
+func (a App) setLibrary(input string) error {
+	if strings.HasPrefix(input, "~/") {
+		input = filepath.Join(a.Home, strings.TrimPrefix(input, "~/"))
+	}
+	abs, err := filepath.Abs(input)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(abs, 0o755); err != nil {
+		return err
+	}
+	info, err := os.Stat(abs)
+	if err != nil || !info.IsDir() {
+		return fmt.Errorf("library is not a directory: %s", abs)
+	}
+	if err := rejectSymlinks(abs, abs); err != nil {
+		return err
+	}
+	if err := createManifest(filepath.Join(abs, manifestName)); err != nil {
+		return err
+	}
+	if err := saveLibrary(a.Home, abs); err != nil {
+		return err
+	}
+	fmt.Fprintf(a.Stdout, "Library: %s\n\n", displayPath(a.Home, abs))
+	_, checked, err := checkLibrary(abs, a.Home)
+	if err != nil {
+		return err
+	}
+	a.report(abs, checked)
+	return nil
+}
+
+func (a App) check(report bool) (string, Manifest, error) {
+	library, err := loadLibrary(a.Home)
+	if err != nil {
+		return "", Manifest{}, err
+	}
+	manifest, checked, err := checkLibrary(library, a.Home)
+	if err != nil {
+		return "", Manifest{}, err
+	}
+	if report {
+		a.report(library, checked)
+	}
+	return library, manifest, nil
+}
+
+func (a App) transfer(command, selector string) error {
+	library, manifest, err := a.check(false)
+	if err != nil {
+		return err
+	}
+	index, added, err := resolveSelector(selector, &manifest, library, a.Home)
+	if err != nil {
+		if ambiguity, ok := err.(ambiguousError); ok {
+			fmt.Fprintln(a.Stderr, "Multiple matches:")
+			for _, candidate := range ambiguity.matches {
+				fmt.Fprintln(a.Stderr, " ", candidate)
+			}
+		}
+		return err
+	}
+	entry := manifest.Files[index]
+	checked, err := inspect(entry, library, a.Home)
+	if err != nil {
+		return err
+	}
+	if added {
+		manifest.Files[index] = checked.Entry
+		if err := saveManifest(filepath.Join(library, manifestName), manifest); err != nil {
+			return err
+		}
+	}
+	if command == "save" {
+		if !checked.SystemOK {
+			return fmt.Errorf("not installed: %s", checked.System)
+		}
+		err = copyFile(checked.SystemPath, checked.LibraryPath, a.Home, library)
+	} else {
+		if !checked.LibraryOK {
+			return fmt.Errorf("not saved: %s", checked.Library)
+		}
+		err = copyFile(checked.LibraryPath, checked.SystemPath, library, a.Home)
+	}
+	if err != nil {
+		return err
+	}
+	updated, err := inspect(entry, library, a.Home)
+	if err != nil {
+		return err
+	}
+	manifest.Files[index] = updated.Entry
+	if err := saveManifest(filepath.Join(library, manifestName), manifest); err != nil {
+		return err
+	}
+	a.report(library, []checkedEntry{updated})
+	return nil
+}
+
+type ambiguousError struct{ matches []string }
+
+func (e ambiguousError) Error() string { return "file selector is ambiguous" }
+
+func resolveSelector(selector string, manifest *Manifest, library, home string) (int, bool, error) {
+	if filepath.IsAbs(selector) || strings.HasPrefix(selector, "~/") {
+		path := selector
+		if strings.HasPrefix(path, "~/") {
+			path = filepath.Join(home, strings.TrimPrefix(path, "~/"))
+		}
+		display, rel, err := systemDisplay(home, path)
+		if err != nil {
+			return 0, false, err
+		}
+		for i, entry := range manifest.Files {
+			if entry.System == display {
+				return i, false, nil
+			}
+		}
+		manifest.Files = append(manifest.Files, Entry{Library: rel, System: display})
+		return len(manifest.Files) - 1, true, nil
+	}
+	selector = filepath.ToSlash(filepath.Clean(selector))
+	var matches []int
+	for i, entry := range manifest.Files {
+		libraryPath := filepath.ToSlash(entry.Library)
+		if libraryPath == selector || filepath.Base(libraryPath) == selector || strings.HasSuffix(libraryPath, "/"+selector) {
+			matches = append(matches, i)
+		}
+	}
+	if len(matches) == 0 {
+		return 0, false, fmt.Errorf("no managed file matches %q; use its full system path to add it", selector)
+	}
+	if len(matches) > 1 {
+		candidates := make([]string, len(matches))
+		for i, match := range matches {
+			candidates[i] = manifest.Files[match].Library
+		}
+		sort.Strings(candidates)
+		return 0, false, ambiguousError{matches: candidates}
+	}
+	return matches[0], false, nil
+}
+
+func (a App) report(library string, entries []checkedEntry) {
+	for i, entry := range entries {
+		if i > 0 {
+			fmt.Fprintln(a.Stdout)
+		}
+		fmt.Fprintf(a.Stdout, "System:  %s", entry.System)
+		if !entry.SystemOK {
+			fmt.Fprint(a.Stdout, " — Not installed.")
+		}
+		fmt.Fprintln(a.Stdout)
+		fmt.Fprintf(a.Stdout, "Library: %s", filepath.Join(displayPath(a.Home, library), filepath.FromSlash(entry.Library)))
+		if !entry.LibraryOK {
+			fmt.Fprint(a.Stdout, " — Not saved.")
+		}
+		fmt.Fprintln(a.Stdout)
+		if entry.LibraryOK && entry.SystemOK {
+			if entry.State == InSync {
+				fmt.Fprintln(a.Stdout, "In sync")
+			} else {
+				fmt.Fprintln(a.Stdout, "Out of sync")
+			}
+		}
+	}
+	if len(entries) == 0 {
+		fmt.Fprintln(a.Stdout, "No files in the library.")
+	}
+}
+
+func displayPath(home, path string) string {
+	rel, err := filepath.Rel(home, path)
+	if err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.Join("~", rel)
+	}
+	return path
+}
+
+const zshCompletion = `#compdef dot
+
+_dot() {
+  local state
+  _arguments '1:command:(library status save install completion version help)' '*::arg:->args'
+  case $words[2] in
+    save|install)
+      local -a files
+      files=("${(@f)$(dot _files 2>/dev/null)}")
+      _describe 'managed file' files
+      ;;
+    completion) _values shell zsh ;;
+  esac
+}
+compdef _dot dot
+`
