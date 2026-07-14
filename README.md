@@ -1,5 +1,24 @@
 # dot
 
+## Install
+
+Download and install the archive for your Mac from the latest GitHub release.
+
+```console
+curl -fLO https://github.com/lukejanicke/dot/releases/latest/download/dot_darwin_arm64.tar.gz
+mkdir -p ~/.local/bin
+tar -xzf dot_darwin_arm64.tar.gz -C ~/.local/bin
+rm dot_darwin_arm64.tar.gz
+export PATH="$HOME/.local/bin:$PATH"
+dot --version
+```
+
+The archive contains a single executable named `dot`. An [Intel Mac binary](https://github.com/lukejanicke/dot/releases/latest/download/dot_darwin_amd64.tar.gz) is also available. [SHA-256 checksums](https://github.com/lukejanicke/dot/releases/latest/download/SHA256SUMS) are provided for release downloads.
+
+Add `~/.local/bin` to your shell configuration to keep it on your `PATH` in new terminal sessions. Installing a release binary does not require Go.
+
+## Overview
+
 dot is a small, single-file dotfiles manager for macOS. It explicitly manages mappings between system files below your home directory and saved copies in a personal library.
 
 ```text
@@ -11,36 +30,9 @@ dot unmanage FILE    remove the mapping and library copy; keep system
 
 Save and install overwrite the destination. Unmanage never deletes the system file. dot does not perform Git operations or provide whole-directory transfers.
 
-## Requirements
-
-- macOS
-
-Building from source requires Go 1.26 or later. Installing a compiled release does not require Go.
-
-## Install a release
-
-Download the archive for your Mac from the [latest GitHub release](https://github.com/lukejanicke/dot/releases/latest). For the current release:
-
-```console
-version=v0.2.0
-architecture=$(uname -m)
-if [ "$architecture" = x86_64 ]; then architecture=amd64; fi
-archive="dot_${version#v}_darwin_${architecture}.tar.gz"
-curl -fLO "https://github.com/lukejanicke/dot/releases/download/$version/$archive"
-curl -fLO "https://github.com/lukejanicke/dot/releases/download/$version/SHA256SUMS"
-grep " $archive\$" SHA256SUMS | shasum -a 256 -c -
-mkdir -p ~/.local/bin
-tar -xzf "$archive" -C ~/.local/bin
-rm "$archive" SHA256SUMS
-export PATH="$HOME/.local/bin:$PATH"
-dot --version
-```
-
-The archive contains a single executable named `dot`. The temporary `PATH` update makes it available during initial setup; configure `~/.local/bin` permanently when installing your shell configuration.
-
 ## Build and install from source
 
-From the project directory:
+Building from source requires Go 1.26 or later. From the project directory:
 
 ```console
 go test ./...
