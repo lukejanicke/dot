@@ -11,10 +11,11 @@ import (
 )
 
 type App struct {
-	Home    string
-	Stdout  io.Writer
-	Stderr  io.Writer
-	Version string
+	Home       string
+	WorkingDir string
+	Stdout     io.Writer
+	Stderr     io.Writer
+	Version    string
 }
 
 func (a App) Run(args []string) error {
@@ -29,7 +30,7 @@ func (a App) Run(args []string) error {
 	case "help", "-h", "--help":
 		a.usage()
 		return nil
-	case "version", "--version":
+	case "version", "--version", "-v":
 		fmt.Fprintln(a.Stdout, a.Version)
 		return nil
 	case "library":
@@ -43,9 +44,15 @@ func (a App) Run(args []string) error {
 		}
 		_, _, err := a.check(true)
 		return err
-	case "save", "install":
+	case "manage", "save", "install", "unmanage":
 		if len(args) != 2 {
 			return fmt.Errorf("usage: dot %s FILE", args[0])
+		}
+		if args[0] == "manage" {
+			return a.manage(args[1])
+		}
+		if args[0] == "unmanage" {
+			return a.unmanage(args[1])
 		}
 		return a.transfer(args[0], args[1])
 	case "completion":
@@ -86,10 +93,12 @@ func (a App) usage() {
 Usage:
   dot library PATH
   dot status
+  dot manage FILE
   dot save FILE
   dot install FILE
+  dot unmanage FILE
   dot completion zsh
-  dot version`)
+  dot version | --version | -v`)
 }
 
 func (a App) setLibrary(input string) error {
@@ -145,7 +154,7 @@ func (a App) transfer(command, selector string) error {
 	if err != nil {
 		return err
 	}
-	index, added, err := resolveSelector(selector, &manifest, library, a.Home)
+	index, err := resolveSelector(selector, &manifest, a.Home)
 	if err != nil {
 		if ambiguity, ok := err.(ambiguousError); ok {
 			fmt.Fprintln(a.Stderr, "Multiple matches:")
@@ -159,12 +168,6 @@ func (a App) transfer(command, selector string) error {
 	checked, err := inspect(entry, library, a.Home)
 	if err != nil {
 		return err
-	}
-	if added {
-		manifest.Files[index] = checked.Entry
-		if err := saveManifest(filepath.Join(library, manifestName), manifest); err != nil {
-			return err
-		}
 	}
 	if command == "save" {
 		if !checked.SystemOK {
@@ -192,27 +195,111 @@ func (a App) transfer(command, selector string) error {
 	return nil
 }
 
+func (a App) manage(input string) error {
+	library, manifest, err := a.check(false)
+	if err != nil {
+		return err
+	}
+	path := input
+	if strings.HasPrefix(path, "~/") {
+		path = filepath.Join(a.Home, strings.TrimPrefix(path, "~/"))
+	} else if !filepath.IsAbs(path) {
+		workingDir := a.WorkingDir
+		if workingDir == "" {
+			workingDir, err = os.Getwd()
+			if err != nil {
+				return err
+			}
+		}
+		path = filepath.Join(workingDir, path)
+	}
+	display, rel, err := systemDisplay(a.Home, path)
+	if err != nil {
+		return err
+	}
+	for _, entry := range manifest.Files {
+		if entry.System == display || filepath.Clean(entry.Library) == filepath.Clean(rel) {
+			return fmt.Errorf("already managed: %s", display)
+		}
+	}
+	entry := Entry{Library: rel, System: display}
+	checked, err := inspect(entry, library, a.Home)
+	if err != nil {
+		return err
+	}
+	if !checked.SystemOK {
+		return fmt.Errorf("system file does not exist: %s", display)
+	}
+	manifest.Files = append(manifest.Files, checked.Entry)
+	if err := saveManifest(filepath.Join(library, manifestName), manifest); err != nil {
+		return err
+	}
+	a.report(library, []checkedEntry{checked})
+	return nil
+}
+
+func (a App) unmanage(selector string) error {
+	library, manifest, err := a.check(false)
+	if err != nil {
+		return err
+	}
+	index, err := resolveSelector(selector, &manifest, a.Home)
+	if err != nil {
+		if ambiguity, ok := err.(ambiguousError); ok {
+			fmt.Fprintln(a.Stderr, "Multiple matches:")
+			for _, candidate := range ambiguity.matches {
+				fmt.Fprintln(a.Stderr, " ", candidate)
+			}
+		}
+		return err
+	}
+	entry := manifest.Files[index]
+	checked, err := inspect(entry, library, a.Home)
+	if err != nil {
+		return err
+	}
+	if !checked.SystemOK {
+		return fmt.Errorf("cannot unmanage file; not installed: %s", checked.System)
+	}
+	if checked.LibraryOK {
+		if err := rejectSymlinks(library, checked.LibraryPath); err != nil {
+			return err
+		}
+		if err := os.Remove(checked.LibraryPath); err != nil {
+			return err
+		}
+	}
+	manifest.Files = append(manifest.Files[:index], manifest.Files[index+1:]...)
+	if err := saveManifest(filepath.Join(library, manifestName), manifest); err != nil {
+		return err
+	}
+	if checked.LibraryOK {
+		fmt.Fprintf(a.Stdout, "Removed from library: %s\n", filepath.Join(displayPath(a.Home, library), filepath.FromSlash(entry.Library)))
+	}
+	fmt.Fprintf(a.Stdout, "No longer managed: %s\n", entry.System)
+	return nil
+}
+
 type ambiguousError struct{ matches []string }
 
 func (e ambiguousError) Error() string { return "file selector is ambiguous" }
 
-func resolveSelector(selector string, manifest *Manifest, library, home string) (int, bool, error) {
+func resolveSelector(selector string, manifest *Manifest, home string) (int, error) {
 	if filepath.IsAbs(selector) || strings.HasPrefix(selector, "~/") {
 		path := selector
 		if strings.HasPrefix(path, "~/") {
 			path = filepath.Join(home, strings.TrimPrefix(path, "~/"))
 		}
-		display, rel, err := systemDisplay(home, path)
+		display, _, err := systemDisplay(home, path)
 		if err != nil {
-			return 0, false, err
+			return 0, err
 		}
 		for i, entry := range manifest.Files {
 			if entry.System == display {
-				return i, false, nil
+				return i, nil
 			}
 		}
-		manifest.Files = append(manifest.Files, Entry{Library: rel, System: display})
-		return len(manifest.Files) - 1, true, nil
+		return 0, fmt.Errorf("file is not managed: %s", display)
 	}
 	selector = filepath.ToSlash(filepath.Clean(selector))
 	var matches []int
@@ -223,7 +310,7 @@ func resolveSelector(selector string, manifest *Manifest, library, home string) 
 		}
 	}
 	if len(matches) == 0 {
-		return 0, false, fmt.Errorf("no managed file matches %q; use its full system path to add it", selector)
+		return 0, fmt.Errorf("no managed file matches %q; run dot manage FILE first", selector)
 	}
 	if len(matches) > 1 {
 		candidates := make([]string, len(matches))
@@ -231,9 +318,9 @@ func resolveSelector(selector string, manifest *Manifest, library, home string) 
 			candidates[i] = manifest.Files[match].Library
 		}
 		sort.Strings(candidates)
-		return 0, false, ambiguousError{matches: candidates}
+		return 0, ambiguousError{matches: candidates}
 	}
-	return matches[0], false, nil
+	return matches[0], nil
 }
 
 func (a App) report(library string, entries []checkedEntry) {
@@ -260,7 +347,7 @@ func (a App) report(library string, entries []checkedEntry) {
 		}
 	}
 	if len(entries) == 0 {
-		fmt.Fprintln(a.Stdout, "No files in the library.")
+		fmt.Fprintln(a.Stdout, "No managed files.")
 	}
 }
 
@@ -276,9 +363,14 @@ const zshCompletion = `#compdef dot
 
 _dot() {
   local state
-  _arguments '1:command:(library status save install completion version help)' '*::arg:->args'
+  _arguments \
+    '(-h --help)'{-h,--help}'[show help]' \
+    '(-v --version)'{-v,--version}'[show version]' \
+    '1:command:(library status manage save install unmanage completion version help)' \
+    '*::arg:->args'
   case $words[2] in
-    save|install)
+    manage) _files ;;
+    save|install|unmanage)
       local -a files
       files=("${(@f)$(dot _files 2>/dev/null)}")
       _describe 'managed file' files

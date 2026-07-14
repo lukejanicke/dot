@@ -1,13 +1,15 @@
 # dot
 
-dot is a small, single-file dotfiles manager for macOS. It compares files in a personal library with their live locations below your home directory, reports their state, and copies one selected file in one selected direction.
+dot is a small, single-file dotfiles manager for macOS. It explicitly manages mappings between system files below your home directory and saved copies in a personal library.
 
 ```text
-dot save FILE      system → library
-dot install FILE   library → system
+dot manage FILE      add a system file to the manifest
+dot save FILE        system → library
+dot install FILE     library → system
+dot unmanage FILE    remove the mapping and library copy; keep system
 ```
 
-Both commands overwrite the destination. dot does not perform Git operations or provide whole-directory transfers.
+Save and install overwrite the destination. Unmanage never deletes the system file. dot does not perform Git operations or provide whole-directory transfers.
 
 ## Requirements
 
@@ -17,10 +19,10 @@ Building from source requires Go 1.26 or later. Installing a compiled release do
 
 ## Install a release
 
-Download the archive for your Mac from the [latest GitHub release](https://github.com/lukejanicke/dot/releases/latest). For the first release:
+Download the archive for your Mac from the [latest GitHub release](https://github.com/lukejanicke/dot/releases/latest). For the current release:
 
 ```console
-version=v0.1.0
+version=v0.2.0
 architecture=$(uname -m)
 if [ "$architecture" = x86_64 ]; then architecture=amd64; fi
 archive="dot_${version#v}_darwin_${architecture}.tar.gz"
@@ -58,22 +60,31 @@ Choose the directory where saved copies will be stored:
 dot library ~/Documents/dotfiles
 ```
 
-dot creates the directory and its `dotfiles.toml` manifest when necessary, records it as the active library, scans it, and prints the status of every managed file. Selecting another library replaces the previous active-library setting; files are not migrated.
+dot creates the directory and its `dotfiles.toml` manifest when necessary, records it as the active library, and prints the status of every managed file. Selecting another library replaces the previous active-library setting; files are not migrated.
 
 The active library is recorded in `~/.config/dot/config.toml`. If `XDG_CONFIG_HOME` is set, dot uses `$XDG_CONFIG_HOME/dot/config.toml` instead.
 
-## Save and install files
+## Manage system files
 
-To add a system file to the library for the first time, give its full system path:
+Manage an existing system file before saving it:
 
 ```console
-dot save ~/.zshrc
-dot save "/Users/me/Library/Application Support/Code/User/settings.json"
+dot manage ~/.zshrc
+dot manage "/Users/me/Library/Application Support/Code/User/settings.json"
 ```
 
-The path must be below your home directory. Its library path mirrors its path relative to your home directory.
+`manage` also accepts a path relative to the current directory:
 
-After a file is managed, you can select it by its unique basename, exact library-relative path, or a unique distinguishing suffix:
+```console
+cd ~
+dot manage .zshrc
+```
+
+The file must exist, be regular, and resolve below your home directory without symbolic-link components. Its library path mirrors its path relative to home. Managing adds the manifest mapping and reports its state but does not copy the file.
+
+## Save and install files
+
+Save copies a managed system file to the library. Install copies a managed library file to its system path. Managed files can be selected by unique basename, exact library-relative path, unique distinguishing suffix, or full system path:
 
 ```console
 dot save .zshrc
@@ -81,7 +92,15 @@ dot install .zshrc
 dot install Library/Application\ Support/Code/User/settings.json
 ```
 
-If a selector matches more than one file, dot lists the candidates and copies nothing.
+If a selector matches more than one file, dot lists the candidates and performs no operation. Save and install never create manifest mappings implicitly.
+
+## Unmanage a system file
+
+```console
+dot unmanage .zshrc
+```
+
+Unmanage deletes the library copy when present, removes the manifest mapping, and leaves the system file untouched. It requires the system file to exist, so it refuses a library-only entry. Managing the file again requires `dot manage FILE`.
 
 ## Check status
 
@@ -89,9 +108,9 @@ If a selector matches more than one file, dot lists the candidates and copies no
 dot status
 ```
 
-Each file is reported as in sync, out of sync, not installed, or not saved. Status compares file contents, not modification times or permissions. It also updates `dotfiles.toml` by discovering new regular files in the library, refreshing observed states, and removing mappings whose library and system files are both absent.
+Each managed file is reported as in sync, out of sync, not installed, or not saved. Status compares file contents, not modification times or permissions. It updates `dotfiles.toml` by refreshing observed states and removing mappings whose library and system files are both absent.
 
-Library scanning ignores `.git` directories, `dotfiles.toml`, `.DS_Store`, directories, symbolic links, and other non-regular files.
+Files present in the library but absent from the manifest are ignored and are not managed automatically.
 
 dot rejects symbolic links in managed file paths and in its configuration and manifest paths. Configuration and manifest updates are written to a temporary regular file in the destination directory and atomically renamed into place.
 
@@ -100,10 +119,14 @@ dot rejects symbolic links in managed file paths and in its configuration and ma
 ```text
 dot library PATH
 dot status
+dot manage FILE
 dot save FILE
 dot install FILE
+dot unmanage FILE
 dot completion zsh
 dot version
+dot --version
+dot -v
 dot help
 dot --help
 dot -h

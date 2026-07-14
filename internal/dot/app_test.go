@@ -28,7 +28,7 @@ func newFixture(t *testing.T) *fixture {
 		}
 	}
 	t.Setenv("DOT_CONFIG_HOME", f.config)
-	f.app = App{Home: f.home, Stdout: &f.out, Stderr: &f.errOut, Version: "test"}
+	f.app = App{Home: f.home, WorkingDir: f.home, Stdout: &f.out, Stderr: &f.errOut, Version: "test"}
 	return f
 }
 
@@ -61,13 +61,20 @@ func read(t *testing.T, path string) string {
 	return string(b)
 }
 
-func TestLibraryDiscoversAndReportsStates(t *testing.T) {
+func TestLibraryReportsManagedStates(t *testing.T) {
 	f := newFixture(t)
 	write(t, filepath.Join(f.library, ".zshrc"), "same\n")
 	write(t, filepath.Join(f.home, ".zshrc"), "same\n")
 	write(t, filepath.Join(f.library, ".config", "tool", "config"), "library\n")
 	write(t, filepath.Join(f.home, ".config", "tool", "config"), "system\n")
 	write(t, filepath.Join(f.library, ".zprofile"), "library only\n")
+	if err := saveManifest(filepath.Join(f.library, manifestName), Manifest{Version: 1, Files: []Entry{
+		{Library: ".zshrc", System: "~/.zshrc"},
+		{Library: ".config/tool/config", System: "~/.config/tool/config"},
+		{Library: ".zprofile", System: "~/.zprofile"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
 
 	out := f.run("library", f.library)
 	for _, want := range []string{"System:  ~/.zshrc", "In sync", "Out of sync", "Not installed."} {
@@ -91,7 +98,15 @@ func TestSaveAndInstallOverwriteAndPersistState(t *testing.T) {
 	write(t, filepath.Join(f.home, ".gitconfig"), "system version\n")
 	f.run("library", f.library)
 
-	out := f.run("save", filepath.Join(f.home, ".gitconfig"))
+	out := f.run("manage", ".gitconfig")
+	if !strings.Contains(out, "Not saved.") {
+		t.Fatalf("manage output: %s", out)
+	}
+	if _, err := os.Lstat(filepath.Join(f.library, ".gitconfig")); !os.IsNotExist(err) {
+		t.Fatalf("manage created a library copy: %v", err)
+	}
+
+	out = f.run("save", ".gitconfig")
 	if got := read(t, filepath.Join(f.library, ".gitconfig")); got != "system version\n" {
 		t.Fatalf("save got %q", got)
 	}
@@ -109,6 +124,85 @@ func TestSaveAndInstallOverwriteAndPersistState(t *testing.T) {
 	}
 	if !strings.Contains(read(t, filepath.Join(f.library, manifestName)), `state = "in-sync"`) {
 		t.Fatal("state not persisted")
+	}
+}
+
+func TestSaveRequiresManagedMapping(t *testing.T) {
+	f := newFixture(t)
+	path := filepath.Join(f.home, ".zshrc")
+	write(t, path, "system\n")
+	f.run("library", f.library)
+
+	err := f.app.Run([]string{"save", path})
+	if err == nil || !strings.Contains(err.Error(), "not managed") {
+		t.Fatalf("expected not-managed error, got %v", err)
+	}
+	manifest, loadErr := loadManifest(filepath.Join(f.library, manifestName))
+	if loadErr != nil {
+		f.t.Fatal(loadErr)
+	}
+	if len(manifest.Files) != 0 {
+		f.t.Fatalf("save implicitly managed a file: %+v", manifest.Files)
+	}
+}
+
+func TestManageRequiresExistingSystemFile(t *testing.T) {
+	f := newFixture(t)
+	f.run("library", f.library)
+
+	err := f.app.Run([]string{"manage", ".missing"})
+	if err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Fatalf("expected missing-system-file error, got %v", err)
+	}
+	manifest, loadErr := loadManifest(filepath.Join(f.library, manifestName))
+	if loadErr != nil {
+		f.t.Fatal(loadErr)
+	}
+	if len(manifest.Files) != 0 {
+		f.t.Fatalf("missing file was managed: %+v", manifest.Files)
+	}
+}
+
+func TestInstallRestoresManagedLibraryOnlyFile(t *testing.T) {
+	f := newFixture(t)
+	write(t, filepath.Join(f.library, ".zshrc"), "library\n")
+	if err := saveManifest(filepath.Join(f.library, manifestName), Manifest{Version: 1, Files: []Entry{{Library: ".zshrc", System: "~/.zshrc"}}}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.run("library", f.library)
+
+	out := f.run("install", ".zshrc")
+	if got := read(t, filepath.Join(f.home, ".zshrc")); got != "library\n" {
+		f.t.Fatalf("install got %q", got)
+	}
+	if !strings.Contains(out, "In sync") {
+		f.t.Fatalf("install output: %s", out)
+	}
+}
+
+func TestLibraryDoesNotAutomaticallyManageUnknownFiles(t *testing.T) {
+	f := newFixture(t)
+	write(t, filepath.Join(f.library, ".zshrc"), "library\n")
+
+	out := f.run("library", f.library)
+	if !strings.Contains(out, "No managed files.") {
+		t.Fatalf("library output: %s", out)
+	}
+	manifest, err := loadManifest(filepath.Join(f.library, manifestName))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if len(manifest.Files) != 0 {
+		f.t.Fatalf("unknown library file was managed: %+v", manifest.Files)
+	}
+}
+
+func TestVersionAliases(t *testing.T) {
+	f := newFixture(t)
+	for _, command := range []string{"version", "--version", "-v"} {
+		if got := f.run(command); got != "test\n" {
+			t.Errorf("dot %s output %q", command, got)
+		}
 	}
 }
 
@@ -146,6 +240,12 @@ func TestAmbiguousBasenameReturnsCandidates(t *testing.T) {
 	f := newFixture(t)
 	write(t, filepath.Join(f.library, "one", "config"), "one")
 	write(t, filepath.Join(f.library, "two", "config"), "two")
+	if err := saveManifest(filepath.Join(f.library, manifestName), Manifest{Version: 1, Files: []Entry{
+		{Library: "one/config", System: "~/one/config"},
+		{Library: "two/config", System: "~/two/config"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	f.run("library", f.library)
 	f.out.Reset()
 	f.errOut.Reset()
@@ -162,7 +262,7 @@ func TestAmbiguousBasenameReturnsCandidates(t *testing.T) {
 func TestRejectsSystemPathOutsideHome(t *testing.T) {
 	f := newFixture(t)
 	f.run("library", f.library)
-	err := f.app.Run([]string{"save", filepath.Join(filepath.Dir(f.home), "outside")})
+	err := f.app.Run([]string{"manage", filepath.Join(filepath.Dir(f.home), "outside")})
 	if err == nil || !strings.Contains(err.Error(), "below") {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -233,7 +333,7 @@ func TestSymlinkedManagedPathComponentIsRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(f.library, ".config", "settings.json"), "library\n")
-	if err := createManifest(filepath.Join(f.library, manifestName)); err != nil {
+	if err := saveManifest(filepath.Join(f.library, manifestName), Manifest{Version: 1, Files: []Entry{{Library: ".config/settings.json", System: "~/.config/settings.json"}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := saveLibrary(f.home, f.library); err != nil {
@@ -252,5 +352,95 @@ func TestComparisonReadErrorIsReturned(t *testing.T) {
 	_, err := filesEqual(t.TempDir(), regular)
 	if err == nil || !strings.Contains(err.Error(), "read") {
 		t.Fatalf("expected comparison read error, got %v", err)
+	}
+}
+
+func TestUnmanageDeletesLibraryCopyKeepsSystemAndRemovesMapping(t *testing.T) {
+	f := newFixture(t)
+	write(t, filepath.Join(f.library, ".zshrc"), "same\n")
+	write(t, filepath.Join(f.home, ".zshrc"), "same\n")
+	f.run("library", f.library)
+	f.run("manage", ".zshrc")
+
+	out := f.run("unmanage", ".zshrc")
+	if _, err := os.Lstat(filepath.Join(f.library, ".zshrc")); !os.IsNotExist(err) {
+		f.t.Fatalf("library copy still exists or cannot be inspected: %v", err)
+	}
+	if got := read(t, filepath.Join(f.home, ".zshrc")); got != "same\n" {
+		f.t.Fatalf("system file changed: %q", got)
+	}
+	if !strings.Contains(out, "Removed from library:") || !strings.Contains(out, "No longer managed: ~/.zshrc") {
+		f.t.Fatalf("unmanage output: %s", out)
+	}
+	manifest, err := loadManifest(filepath.Join(f.library, manifestName))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if len(manifest.Files) != 0 {
+		f.t.Fatalf("managed mapping was retained: %+v", manifest.Files)
+	}
+}
+
+func TestUnmanageRefusesToDeleteOnlyCopy(t *testing.T) {
+	f := newFixture(t)
+	path := filepath.Join(f.library, ".zshrc")
+	write(t, path, "library only\n")
+	if err := saveManifest(filepath.Join(f.library, manifestName), Manifest{Version: 1, Files: []Entry{{Library: ".zshrc", System: "~/.zshrc"}}}); err != nil {
+		t.Fatal(err)
+	}
+	f.run("library", f.library)
+
+	err := f.app.Run([]string{"unmanage", ".zshrc"})
+	if err == nil || !strings.Contains(err.Error(), "not installed") {
+		f.t.Fatalf("expected not-installed error, got %v", err)
+	}
+	if got := read(t, path); got != "library only\n" {
+		f.t.Fatalf("library-only file changed: %q", got)
+	}
+}
+
+func TestUnmanageDoesNotManageAnUnknownSystemPath(t *testing.T) {
+	f := newFixture(t)
+	path := filepath.Join(f.home, ".unknown")
+	write(t, path, "system only\n")
+	f.run("library", f.library)
+
+	err := f.app.Run([]string{"unmanage", path})
+	if err == nil || !strings.Contains(err.Error(), "not managed") {
+		f.t.Fatalf("expected not-managed error, got %v", err)
+	}
+	manifest, loadErr := loadManifest(filepath.Join(f.library, manifestName))
+	if loadErr != nil {
+		f.t.Fatal(loadErr)
+	}
+	if len(manifest.Files) != 0 {
+		f.t.Fatalf("unmanage added an unknown mapping: %+v", manifest.Files)
+	}
+}
+
+func TestUnmanageRemovesSystemOnlyEntry(t *testing.T) {
+	f := newFixture(t)
+	path := filepath.Join(f.home, ".zshrc")
+	write(t, path, "system only\n")
+	if err := saveManifest(filepath.Join(f.library, manifestName), Manifest{Version: 1, Files: []Entry{{Library: ".zshrc", System: "~/.zshrc", State: NotSaved}}}); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := saveLibrary(f.home, f.library); err != nil {
+		f.t.Fatal(err)
+	}
+
+	out := f.run("unmanage", ".zshrc")
+	if strings.Contains(out, "Removed from library:") || !strings.Contains(out, "No longer managed: ~/.zshrc") {
+		f.t.Fatalf("unmanage output: %s", out)
+	}
+	if got := read(t, path); got != "system only\n" {
+		f.t.Fatalf("system file changed: %q", got)
+	}
+	manifest, err := loadManifest(filepath.Join(f.library, manifestName))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if len(manifest.Files) != 0 {
+		f.t.Fatalf("managed mapping was retained: %+v", manifest.Files)
 	}
 }

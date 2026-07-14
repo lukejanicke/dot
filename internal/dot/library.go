@@ -3,7 +3,6 @@ package dot
 import (
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,35 +17,6 @@ func checkLibrary(library, home string) (Manifest, []checkedEntry, error) {
 	if err != nil {
 		return Manifest{}, nil, err
 	}
-	known := make(map[string]bool)
-	for _, entry := range manifest.Files {
-		known[filepath.Clean(entry.Library)] = true
-	}
-	err = filepath.WalkDir(library, func(path string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		rel, _ := filepath.Rel(library, path)
-		if d.IsDir() && d.Name() == ".git" {
-			return filepath.SkipDir
-		}
-		if d.IsDir() || d.Type()&os.ModeSymlink != 0 || d.Name() == manifestName || d.Name() == ".DS_Store" {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			return err
-		}
-		if !known[rel] {
-			manifest.Files = append(manifest.Files, Entry{Library: filepath.ToSlash(rel), System: "~/" + filepath.ToSlash(rel)})
-			known[rel] = true
-		}
-		return nil
-	})
-	if err != nil {
-		return Manifest{}, nil, err
-	}
-
 	kept := make([]Entry, 0, len(manifest.Files))
 	checked := make([]checkedEntry, 0, len(manifest.Files))
 	for _, entry := range manifest.Files {
