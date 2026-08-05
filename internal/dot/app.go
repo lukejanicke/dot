@@ -13,6 +13,7 @@ import (
 type App struct {
 	Home       string
 	WorkingDir string
+	Stdin      io.Reader
 	Stdout     io.Writer
 	Stderr     io.Writer
 	Version    string
@@ -62,27 +63,49 @@ func (a App) Run(args []string) error {
 		fmt.Fprint(a.Stdout, zshCompletion)
 		return nil
 	case "_files":
-		return a.completionFiles()
+		if len(args) > 2 {
+			return errors.New("usage: dot _files [install]")
+		}
+		mode := "managed"
+		if len(args) == 2 {
+			mode = args[1]
+		}
+		return a.completionFiles(mode)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
 }
 
-func (a App) completionFiles() error {
-	_, manifest, err := a.check(false)
+func (a App) completionFiles(mode string) error {
+	library, manifest, err := a.check(false)
 	if err != nil {
 		return err
 	}
-	counts := make(map[string]int)
-	for _, entry := range manifest.Files {
-		counts[filepath.Base(entry.Library)]++
-	}
-	for _, entry := range manifest.Files {
-		selector := filepath.Base(entry.Library)
-		if counts[selector] > 1 {
-			selector = filepath.ToSlash(entry.Library)
+	candidates := make([]transferCandidate, 0, len(manifest.Files))
+	if mode == "install" {
+		candidates, err = allInstallCandidates(manifest, library)
+		if err != nil {
+			return err
 		}
-		fmt.Fprintf(a.Stdout, "%s:%s\n", selector, entry.System)
+	} else {
+		for i, entry := range manifest.Files {
+			candidates = append(candidates, transferCandidate{Entry: entry, Managed: true, ManifestIndex: i})
+		}
+	}
+	counts := make(map[string]int)
+	for _, candidate := range candidates {
+		counts[filepath.Base(candidate.Library)]++
+	}
+	for _, candidate := range candidates {
+		selector := filepath.Base(candidate.Library)
+		if counts[selector] > 1 {
+			selector = filepath.ToSlash(candidate.Library)
+		}
+		description := candidate.System
+		if !candidate.Managed {
+			description += " (not managed)"
+		}
+		fmt.Fprintf(a.Stdout, "%s:%s\n", selector, description)
 	}
 	return nil
 }
@@ -154,22 +177,25 @@ func (a App) transfer(command, selector string) error {
 	if err != nil {
 		return err
 	}
-	var index int
+	var candidates []transferCandidate
 	if command == "install" {
-		index, err = resolveInstallSelector(selector, &manifest, a.Home, library, a.WorkingDir)
+		candidates, err = installCandidates(selector, manifest, a.Home, library, a.WorkingDir)
 	} else {
-		index, err = resolveTransferSelector(selector, &manifest, a.Home, a.WorkingDir)
+		candidates, err = saveCandidates(selector, manifest, a.Home, library, a.WorkingDir)
 	}
 	if err != nil {
-		if ambiguity, ok := err.(ambiguousError); ok {
-			fmt.Fprintln(a.Stderr, "Multiple matches:")
-			for _, candidate := range ambiguity.matches {
-				fmt.Fprintln(a.Stderr, " ", candidate)
-			}
-		}
 		return err
 	}
-	entry := manifest.Files[index]
+	candidate, err := a.chooseTransferCandidate(command, candidates)
+	if err != nil {
+		return err
+	}
+	entry := candidate.Entry
+	if !candidate.Managed {
+		if err := validateNewMapping(entry, manifest); err != nil {
+			return err
+		}
+	}
 	checked, err := inspect(entry, library, a.Home)
 	if err != nil {
 		return err
@@ -192,7 +218,11 @@ func (a App) transfer(command, selector string) error {
 	if err != nil {
 		return err
 	}
-	manifest.Files[index] = updated.Entry
+	if candidate.Managed {
+		manifest.Files[candidate.ManifestIndex] = updated.Entry
+	} else {
+		manifest.Files = append(manifest.Files, updated.Entry)
+	}
 	if err := saveManifest(filepath.Join(library, manifestName), manifest); err != nil {
 		return err
 	}
@@ -328,71 +358,6 @@ func resolveSelector(selector string, manifest *Manifest, home string) (int, err
 	return matches[0], nil
 }
 
-func resolveTransferSelector(selector string, manifest *Manifest, home, workingDir string) (int, error) {
-	index, err := resolveSelector(selector, manifest, home)
-	ambiguity, ambiguous := err.(ambiguousError)
-	if !ambiguous {
-		return index, err
-	}
-	if workingDir == "" {
-		workingDir, _ = os.Getwd()
-	}
-	if workingDir == "" {
-		return 0, err
-	}
-	localSystem, _, localErr := systemDisplay(home, filepath.Join(workingDir, selector))
-	if localErr != nil {
-		return 0, err
-	}
-	for i, entry := range manifest.Files {
-		if entry.System != localSystem {
-			continue
-		}
-		for _, candidate := range ambiguity.matches {
-			if entry.Library == candidate {
-				return i, nil
-			}
-		}
-	}
-	return 0, err
-}
-
-func resolveInstallSelector(selector string, manifest *Manifest, home, library, workingDir string) (int, error) {
-	path := selector
-	if strings.HasPrefix(path, "~/") {
-		path = filepath.Join(home, strings.TrimPrefix(path, "~/"))
-	}
-	if filepath.IsAbs(path) {
-		if index, matched := resolveLibraryPath(path, manifest, library); matched {
-			return index, nil
-		}
-		return resolveTransferSelector(selector, manifest, home, workingDir)
-	}
-	if workingDir == "" {
-		workingDir, _ = os.Getwd()
-	}
-	if workingDir != "" {
-		if index, matched := resolveLibraryPath(filepath.Join(workingDir, selector), manifest, library); matched {
-			return index, nil
-		}
-	}
-	return resolveTransferSelector(selector, manifest, home, workingDir)
-}
-
-func resolveLibraryPath(path string, manifest *Manifest, library string) (int, bool) {
-	relative, err := filepath.Rel(library, filepath.Clean(path))
-	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
-		return 0, false
-	}
-	relative = filepath.ToSlash(relative)
-	for i, entry := range manifest.Files {
-		if filepath.ToSlash(filepath.Clean(entry.Library)) == relative {
-			return i, true
-		}
-	}
-	return 0, false
-}
-
 func (a App) report(library string, entries []checkedEntry) {
 	for i, entry := range entries {
 		if i > 0 {
@@ -440,10 +405,15 @@ _dot() {
     '*::arg:->args'
   case $words[2] in
     manage) _files ;;
-    save|install|unmanage)
+    save|unmanage)
       local -a files
       files=("${(@f)$(dot _files 2>/dev/null)}")
       _describe 'managed file' files
+      ;;
+    install)
+      local -a files
+      files=("${(@f)$(dot _files install 2>/dev/null)}")
+      _describe 'library file' files
       ;;
     completion) _values shell zsh ;;
   esac

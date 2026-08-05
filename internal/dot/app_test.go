@@ -127,22 +127,23 @@ func TestSaveAndInstallOverwriteAndPersistState(t *testing.T) {
 	}
 }
 
-func TestSaveRequiresManagedMapping(t *testing.T) {
+func TestSaveAutomaticallyManagesSystemFile(t *testing.T) {
 	f := newFixture(t)
-	path := filepath.Join(f.home, ".zshrc")
+	path := filepath.Join(f.home, ".config", "ghostty", "config")
 	write(t, path, "system\n")
 	f.run("library", f.library)
+	f.app.WorkingDir = filepath.Dir(path)
 
-	err := f.app.Run([]string{"save", path})
-	if err == nil || !strings.Contains(err.Error(), "not managed") {
-		t.Fatalf("expected not-managed error, got %v", err)
+	f.run("save", "config")
+	if got := read(t, filepath.Join(f.library, ".config", "ghostty", "config")); got != "system\n" {
+		f.t.Fatalf("save got %q", got)
 	}
-	manifest, loadErr := loadManifest(filepath.Join(f.library, manifestName))
-	if loadErr != nil {
-		f.t.Fatal(loadErr)
+	manifest, err := loadManifest(filepath.Join(f.library, manifestName))
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	if len(manifest.Files) != 0 {
-		f.t.Fatalf("save implicitly managed a file: %+v", manifest.Files)
+	if len(manifest.Files) != 1 || manifest.Files[0].System != "~/.config/ghostty/config" {
+		f.t.Fatalf("save did not create the mapping: %+v", manifest.Files)
 	}
 }
 
@@ -259,7 +260,7 @@ func TestAmbiguousBasenameReturnsCandidates(t *testing.T) {
 	}
 }
 
-func TestSavePrefersAmbiguousMatchInWorkingDirectory(t *testing.T) {
+func TestSaveListsWorkingDirectoryMatchFirst(t *testing.T) {
 	f := newFixture(t)
 	write(t, filepath.Join(f.library, ".config", "bat", "config"), "old bat\n")
 	write(t, filepath.Join(f.library, ".config", "ghostty", "config"), "old ghostty\n")
@@ -277,19 +278,20 @@ func TestSavePrefersAmbiguousMatchInWorkingDirectory(t *testing.T) {
 	f.run("library", f.library)
 	f.app.WorkingDir = filepath.Join(f.home, ".config", "ghostty")
 
-	out := f.run("save", "config")
-	if got := read(t, filepath.Join(f.library, ".config", "ghostty", "config")); got != "system ghostty\n" {
-		f.t.Fatalf("save selected the wrong file: %q", got)
+	manifest, err := loadManifest(filepath.Join(f.library, manifestName))
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	if got := read(t, filepath.Join(f.library, ".config", "bat", "config")); got != "old bat\n" {
-		f.t.Fatalf("save changed another match: %q", got)
+	candidates, err := saveCandidates("config", manifest, f.home, f.library, f.app.WorkingDir)
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	if !strings.Contains(out, "System:  ~/.config/ghostty/config") {
-		f.t.Fatalf("save output: %s", out)
+	if len(candidates) != 3 || candidates[0].System != "~/.config/ghostty/config" {
+		f.t.Fatalf("save candidates: %+v", candidates)
 	}
 }
 
-func TestInstallPrefersAmbiguousMatchInWorkingDirectory(t *testing.T) {
+func TestInstallListsWorkingDirectoryMatchFirst(t *testing.T) {
 	f := newFixture(t)
 	write(t, filepath.Join(f.library, ".config", "bat", "config"), "library bat\n")
 	write(t, filepath.Join(f.library, ".config", "ghostty", "config"), "library ghostty\n")
@@ -309,15 +311,16 @@ func TestInstallPrefersAmbiguousMatchInWorkingDirectory(t *testing.T) {
 	f.run("library", f.library)
 	f.app.WorkingDir = filepath.Join(f.home, ".config", "ghostty")
 
-	out := f.run("install", "config")
-	if got := read(t, filepath.Join(f.home, ".config", "ghostty", "config")); got != "library ghostty\n" {
-		f.t.Fatalf("install selected the wrong file: %q", got)
+	manifest, err := loadManifest(filepath.Join(f.library, manifestName))
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	if got := read(t, filepath.Join(f.home, ".config", "bat", "config")); got != "system bat\n" {
-		f.t.Fatalf("install changed another match: %q", got)
+	candidates, err := installCandidates("config", manifest, f.home, f.library, f.app.WorkingDir)
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	if !strings.Contains(out, "System:  ~/.config/ghostty/config") {
-		f.t.Fatalf("install output: %s", out)
+	if len(candidates) != 3 || candidates[0].Library != ".config/ghostty/config" {
+		f.t.Fatalf("install candidates: %+v", candidates)
 	}
 }
 
@@ -334,7 +337,16 @@ func TestInstallAcceptsManagedLibraryPath(t *testing.T) {
 	}
 	f.run("library", f.library)
 
-	out := f.run("install", "~/Documents/dotfiles/.config/ghostty/config")
+	f.app.WorkingDir = filepath.Join(f.home, "elsewhere")
+	out := f.run("install", ".config/ghostty/config")
+	if got := read(t, systemPath); got != "library version\n" {
+		f.t.Fatalf("library-relative install got %q", got)
+	}
+	if !strings.Contains(out, "System:  ~/.config/ghostty/config") {
+		f.t.Fatalf("install output: %s", out)
+	}
+
+	out = f.run("install", "~/Documents/dotfiles/.config/ghostty/config")
 	if got := read(t, systemPath); got != "library version\n" {
 		f.t.Fatalf("install got %q", got)
 	}
@@ -349,7 +361,7 @@ func TestInstallAcceptsManagedLibraryPath(t *testing.T) {
 	}
 }
 
-func TestInstallUsesWorkingLibraryDirectoryAndLibraryRootRemainsAmbiguous(t *testing.T) {
+func TestInstallListsWorkingLibraryDirectoryMatchFirstAndLibraryRootRemainsAmbiguous(t *testing.T) {
 	f := newFixture(t)
 	write(t, filepath.Join(f.library, ".config", "bat", "config"), "library bat\n")
 	write(t, filepath.Join(f.library, ".config", "ghostty", "config"), "library ghostty\n")
@@ -364,21 +376,22 @@ func TestInstallUsesWorkingLibraryDirectoryAndLibraryRootRemainsAmbiguous(t *tes
 	f.run("library", f.library)
 	f.app.WorkingDir = filepath.Join(f.library, ".config", "ghostty")
 
-	out := f.run("install", "config")
-	if got := read(t, filepath.Join(f.home, ".config", "ghostty", "config")); got != "library ghostty\n" {
-		f.t.Fatalf("install selected the wrong library file: %q", got)
+	manifest, err := loadManifest(filepath.Join(f.library, manifestName))
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	if !strings.Contains(out, "System:  ~/.config/ghostty/config") {
-		f.t.Fatalf("install output: %s", out)
+	candidates, err := installCandidates("config", manifest, f.home, f.library, f.app.WorkingDir)
+	if err != nil {
+		f.t.Fatal(err)
 	}
-	if _, err := os.Lstat(filepath.Join(f.home, ".config", "bat", "config")); !os.IsNotExist(err) {
-		f.t.Fatalf("install changed another match: %v", err)
+	if len(candidates) != 3 || candidates[0].Library != ".config/ghostty/config" {
+		f.t.Fatalf("install candidates: %+v", candidates)
 	}
 
 	f.app.WorkingDir = f.library
 	f.out.Reset()
 	f.errOut.Reset()
-	err := f.app.Run([]string{"install", "config"})
+	err = f.app.Run([]string{"install", "config"})
 	if err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		f.t.Fatalf("expected ambiguity from library root, got %v", err)
 	}

@@ -9,10 +9,15 @@ _dot() {
     '*::arg:->args'
   case $words[2] in
     manage) _files ;;
-    save|install|unmanage)
+    save|unmanage)
       local -a files
       files=("${(@f)$(dot _files 2>/dev/null)}")
       _describe 'managed file' files
+      ;;
+    install)
+      local -a files
+      files=("${(@f)$(dot _files install 2>/dev/null)}")
+      _describe 'library file' files
       ;;
     completion) _values shell zsh ;;
   esac
