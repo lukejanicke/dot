@@ -407,6 +407,6 @@ func renderTransferPicker(output io.Writer, labels []string, selected int, redra
 			return err
 		}
 	}
-	_, err := fmt.Fprint(output, "\r\x1b[2K↑/↓ move, enter select, q cancel\n")
+	_, err := fmt.Fprint(output, "\r\x1b[2K↑/↓ move, enter select, q cancel\r\n")
 	return err
 }

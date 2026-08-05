@@ -95,6 +95,9 @@ func TestTransferPickerUsesBulletAndArrowKeys(t *testing.T) {
 			t.Fatalf("picker output missing %q: %q", want, rendered)
 		}
 	}
+	if !strings.HasSuffix(rendered, "q cancel\r\n") {
+		t.Fatalf("picker did not return to column zero: %q", rendered)
+	}
 }
 
 func TestTransferPickerCanBeCancelled(t *testing.T) {
