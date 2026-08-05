@@ -76,15 +76,18 @@ The file must exist, be regular, and resolve below your home directory without s
 
 ## Save and install files
 
-Save copies a managed system file to the library. Install copies a managed library file to its system path. Managed files can be selected by unique basename, exact library-relative path, unique distinguishing suffix, or full system path:
+Save copies a managed system file to the library. Install copies a managed library file to its system path. Managed files can be selected by unique basename, exact library-relative path, unique distinguishing suffix, or full system path. Install also accepts an absolute path to a managed file in the active library:
 
 ```console
 dot save .zshrc
 dot install .zshrc
 dot install Library/Application\ Support/Code/User/settings.json
+dot install ~/Documents/dotfiles/.config/ghostty/config
 ```
 
-If a relative selector matches more than one file, save and install prefer the match whose system path resolves from the current directory. If there is no current-directory match, dot lists the candidates and performs no operation. Save and install never create manifest mappings implicitly.
+When run from inside the active library, install first resolves a relative path from the current library directory. For example, from `~/Documents/dotfiles/.config/ghostty`, `dot install config` installs the mapped file to `~/.config/ghostty/config`.
+
+If a relative selector matches more than one file, save and install prefer the match whose system path resolves from the current directory. Install also prefers an exact path resolved from the current library directory. If neither applies, dot lists the candidates and performs no operation. Save and install never create manifest mappings implicitly.
 
 ## Unmanage a system file
 

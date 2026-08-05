@@ -154,7 +154,12 @@ func (a App) transfer(command, selector string) error {
 	if err != nil {
 		return err
 	}
-	index, err := resolveTransferSelector(selector, &manifest, a.Home, a.WorkingDir)
+	var index int
+	if command == "install" {
+		index, err = resolveInstallSelector(selector, &manifest, a.Home, library, a.WorkingDir)
+	} else {
+		index, err = resolveTransferSelector(selector, &manifest, a.Home, a.WorkingDir)
+	}
 	if err != nil {
 		if ambiguity, ok := err.(ambiguousError); ok {
 			fmt.Fprintln(a.Stderr, "Multiple matches:")
@@ -350,6 +355,42 @@ func resolveTransferSelector(selector string, manifest *Manifest, home, workingD
 		}
 	}
 	return 0, err
+}
+
+func resolveInstallSelector(selector string, manifest *Manifest, home, library, workingDir string) (int, error) {
+	path := selector
+	if strings.HasPrefix(path, "~/") {
+		path = filepath.Join(home, strings.TrimPrefix(path, "~/"))
+	}
+	if filepath.IsAbs(path) {
+		if index, matched := resolveLibraryPath(path, manifest, library); matched {
+			return index, nil
+		}
+		return resolveTransferSelector(selector, manifest, home, workingDir)
+	}
+	if workingDir == "" {
+		workingDir, _ = os.Getwd()
+	}
+	if workingDir != "" {
+		if index, matched := resolveLibraryPath(filepath.Join(workingDir, selector), manifest, library); matched {
+			return index, nil
+		}
+	}
+	return resolveTransferSelector(selector, manifest, home, workingDir)
+}
+
+func resolveLibraryPath(path string, manifest *Manifest, library string) (int, bool) {
+	relative, err := filepath.Rel(library, filepath.Clean(path))
+	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return 0, false
+	}
+	relative = filepath.ToSlash(relative)
+	for i, entry := range manifest.Files {
+		if filepath.ToSlash(filepath.Clean(entry.Library)) == relative {
+			return i, true
+		}
+	}
+	return 0, false
 }
 
 func (a App) report(library string, entries []checkedEntry) {

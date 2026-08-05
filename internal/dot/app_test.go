@@ -321,6 +321,87 @@ func TestInstallPrefersAmbiguousMatchInWorkingDirectory(t *testing.T) {
 	}
 }
 
+func TestInstallAcceptsManagedLibraryPath(t *testing.T) {
+	f := newFixture(t)
+	f.library = filepath.Join(f.home, "Documents", "dotfiles")
+	libraryPath := filepath.Join(f.library, ".config", "ghostty", "config")
+	systemPath := filepath.Join(f.home, ".config", "ghostty", "config")
+	write(t, libraryPath, "library version\n")
+	if err := saveManifest(filepath.Join(f.library, manifestName), Manifest{Version: 1, Files: []Entry{
+		{Library: ".config/ghostty/config", System: "~/.config/ghostty/config"},
+	}}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.run("library", f.library)
+
+	out := f.run("install", "~/Documents/dotfiles/.config/ghostty/config")
+	if got := read(t, systemPath); got != "library version\n" {
+		f.t.Fatalf("install got %q", got)
+	}
+	if !strings.Contains(out, "System:  ~/.config/ghostty/config") {
+		f.t.Fatalf("install output: %s", out)
+	}
+
+	write(t, libraryPath, "absolute library version\n")
+	f.run("install", libraryPath)
+	if got := read(t, systemPath); got != "absolute library version\n" {
+		f.t.Fatalf("absolute library install got %q", got)
+	}
+}
+
+func TestInstallUsesWorkingLibraryDirectoryAndLibraryRootRemainsAmbiguous(t *testing.T) {
+	f := newFixture(t)
+	write(t, filepath.Join(f.library, ".config", "bat", "config"), "library bat\n")
+	write(t, filepath.Join(f.library, ".config", "ghostty", "config"), "library ghostty\n")
+	write(t, filepath.Join(f.library, ".ssh", "config"), "library ssh\n")
+	if err := saveManifest(filepath.Join(f.library, manifestName), Manifest{Version: 1, Files: []Entry{
+		{Library: ".config/bat/config", System: "~/.config/bat/config"},
+		{Library: ".config/ghostty/config", System: "~/.config/ghostty/config"},
+		{Library: ".ssh/config", System: "~/.ssh/config"},
+	}}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.run("library", f.library)
+	f.app.WorkingDir = filepath.Join(f.library, ".config", "ghostty")
+
+	out := f.run("install", "config")
+	if got := read(t, filepath.Join(f.home, ".config", "ghostty", "config")); got != "library ghostty\n" {
+		f.t.Fatalf("install selected the wrong library file: %q", got)
+	}
+	if !strings.Contains(out, "System:  ~/.config/ghostty/config") {
+		f.t.Fatalf("install output: %s", out)
+	}
+	if _, err := os.Lstat(filepath.Join(f.home, ".config", "bat", "config")); !os.IsNotExist(err) {
+		f.t.Fatalf("install changed another match: %v", err)
+	}
+
+	f.app.WorkingDir = f.library
+	f.out.Reset()
+	f.errOut.Reset()
+	err := f.app.Run([]string{"install", "config"})
+	if err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		f.t.Fatalf("expected ambiguity from library root, got %v", err)
+	}
+}
+
+func TestInstallStillAcceptsAbsoluteSystemPath(t *testing.T) {
+	f := newFixture(t)
+	libraryPath := filepath.Join(f.library, ".zshrc")
+	systemPath := filepath.Join(f.home, ".zshrc")
+	write(t, libraryPath, "library\n")
+	if err := saveManifest(filepath.Join(f.library, manifestName), Manifest{Version: 1, Files: []Entry{
+		{Library: ".zshrc", System: "~/.zshrc"},
+	}}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.run("library", f.library)
+
+	f.run("install", systemPath)
+	if got := read(t, systemPath); got != "library\n" {
+		f.t.Fatalf("install got %q", got)
+	}
+}
+
 func TestRejectsSystemPathOutsideHome(t *testing.T) {
 	f := newFixture(t)
 	f.run("library", f.library)
