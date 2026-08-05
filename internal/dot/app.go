@@ -154,7 +154,7 @@ func (a App) transfer(command, selector string) error {
 	if err != nil {
 		return err
 	}
-	index, err := resolveSelector(selector, &manifest, a.Home)
+	index, err := resolveTransferSelector(selector, &manifest, a.Home, a.WorkingDir)
 	if err != nil {
 		if ambiguity, ok := err.(ambiguousError); ok {
 			fmt.Fprintln(a.Stderr, "Multiple matches:")
@@ -321,6 +321,35 @@ func resolveSelector(selector string, manifest *Manifest, home string) (int, err
 		return 0, ambiguousError{matches: candidates}
 	}
 	return matches[0], nil
+}
+
+func resolveTransferSelector(selector string, manifest *Manifest, home, workingDir string) (int, error) {
+	index, err := resolveSelector(selector, manifest, home)
+	ambiguity, ambiguous := err.(ambiguousError)
+	if !ambiguous {
+		return index, err
+	}
+	if workingDir == "" {
+		workingDir, _ = os.Getwd()
+	}
+	if workingDir == "" {
+		return 0, err
+	}
+	localSystem, _, localErr := systemDisplay(home, filepath.Join(workingDir, selector))
+	if localErr != nil {
+		return 0, err
+	}
+	for i, entry := range manifest.Files {
+		if entry.System != localSystem {
+			continue
+		}
+		for _, candidate := range ambiguity.matches {
+			if entry.Library == candidate {
+				return i, nil
+			}
+		}
+	}
+	return 0, err
 }
 
 func (a App) report(library string, entries []checkedEntry) {

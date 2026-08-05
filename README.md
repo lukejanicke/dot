@@ -84,7 +84,7 @@ dot install .zshrc
 dot install Library/Application\ Support/Code/User/settings.json
 ```
 
-If a selector matches more than one file, dot lists the candidates and performs no operation. Save and install never create manifest mappings implicitly.
+If a relative selector matches more than one file, save and install prefer the match whose system path resolves from the current directory. If there is no current-directory match, dot lists the candidates and performs no operation. Save and install never create manifest mappings implicitly.
 
 ## Unmanage a system file
 

@@ -259,6 +259,68 @@ func TestAmbiguousBasenameReturnsCandidates(t *testing.T) {
 	}
 }
 
+func TestSavePrefersAmbiguousMatchInWorkingDirectory(t *testing.T) {
+	f := newFixture(t)
+	write(t, filepath.Join(f.library, ".config", "bat", "config"), "old bat\n")
+	write(t, filepath.Join(f.library, ".config", "ghostty", "config"), "old ghostty\n")
+	write(t, filepath.Join(f.library, ".ssh", "config"), "old ssh\n")
+	write(t, filepath.Join(f.home, ".config", "bat", "config"), "system bat\n")
+	write(t, filepath.Join(f.home, ".config", "ghostty", "config"), "system ghostty\n")
+	write(t, filepath.Join(f.home, ".ssh", "config"), "system ssh\n")
+	if err := saveManifest(filepath.Join(f.library, manifestName), Manifest{Version: 1, Files: []Entry{
+		{Library: ".config/bat/config", System: "~/.config/bat/config"},
+		{Library: ".config/ghostty/config", System: "~/.config/ghostty/config"},
+		{Library: ".ssh/config", System: "~/.ssh/config"},
+	}}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.run("library", f.library)
+	f.app.WorkingDir = filepath.Join(f.home, ".config", "ghostty")
+
+	out := f.run("save", "config")
+	if got := read(t, filepath.Join(f.library, ".config", "ghostty", "config")); got != "system ghostty\n" {
+		f.t.Fatalf("save selected the wrong file: %q", got)
+	}
+	if got := read(t, filepath.Join(f.library, ".config", "bat", "config")); got != "old bat\n" {
+		f.t.Fatalf("save changed another match: %q", got)
+	}
+	if !strings.Contains(out, "System:  ~/.config/ghostty/config") {
+		f.t.Fatalf("save output: %s", out)
+	}
+}
+
+func TestInstallPrefersAmbiguousMatchInWorkingDirectory(t *testing.T) {
+	f := newFixture(t)
+	write(t, filepath.Join(f.library, ".config", "bat", "config"), "library bat\n")
+	write(t, filepath.Join(f.library, ".config", "ghostty", "config"), "library ghostty\n")
+	write(t, filepath.Join(f.library, ".ssh", "config"), "library ssh\n")
+	write(t, filepath.Join(f.home, ".config", "bat", "config"), "system bat\n")
+	write(t, filepath.Join(f.home, ".ssh", "config"), "system ssh\n")
+	if err := os.MkdirAll(filepath.Join(f.home, ".config", "ghostty"), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := saveManifest(filepath.Join(f.library, manifestName), Manifest{Version: 1, Files: []Entry{
+		{Library: ".config/bat/config", System: "~/.config/bat/config"},
+		{Library: ".config/ghostty/config", System: "~/.config/ghostty/config"},
+		{Library: ".ssh/config", System: "~/.ssh/config"},
+	}}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.run("library", f.library)
+	f.app.WorkingDir = filepath.Join(f.home, ".config", "ghostty")
+
+	out := f.run("install", "config")
+	if got := read(t, filepath.Join(f.home, ".config", "ghostty", "config")); got != "library ghostty\n" {
+		f.t.Fatalf("install selected the wrong file: %q", got)
+	}
+	if got := read(t, filepath.Join(f.home, ".config", "bat", "config")); got != "system bat\n" {
+		f.t.Fatalf("install changed another match: %q", got)
+	}
+	if !strings.Contains(out, "System:  ~/.config/ghostty/config") {
+		f.t.Fatalf("install output: %s", out)
+	}
+}
+
 func TestRejectsSystemPathOutsideHome(t *testing.T) {
 	f := newFixture(t)
 	f.run("library", f.library)
