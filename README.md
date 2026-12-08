@@ -32,7 +32,7 @@ Save and install overwrite the destination and automatically create a manifest m
 
 ## Build and install from source
 
-Building from source requires Go 1.26 or later. From the project directory:
+Building from source requires Go 1.26 or later. Run these commands from the repository root, alongside [PROJECT.md](PROJECT.md) and `go.mod`.
 
 ```console
 go test ./...
